@@ -13,6 +13,7 @@ AI エージェント向けの指示は、Claude Code / Codex / Copilot が共�
 | 各 `CLAUDE.md` | 内容を持たない。同じ階層の `AGENTS.md` を `@AGENTS.md` で取り込むだけ |
 | `.agents/references/` | AI エージェント向けの手順のうち、`AGENTS.md` に載せるには長いもの |
 | [docs/contributing/](../docs/contributing/) | 人間向けの規約。AI も読むが、AI 向けの手順や指示はここに足さない |
+| [docs/review/](../docs/review/README.md) | レビュー観点 (人間と AI のレビュアーが共有する) |
 
 ネストの `AGENTS.md` に行を足すのは、次をすべて満たすときだけにする。
 
