@@ -26,7 +26,7 @@
 ## Vue
 
 - **[Minor]** 新規ファイルの `v-model` 連動は `defineModel` で書く (`props.modelValue` + `emit('update:modelValue')` の手書きは既存コードに残るだけ)。
-- **[Major]** misskey.js のストリーミングコネクションをリアクティブ化しない。Options API の `data` に置く場合は `markRaw` で包む。リアクティブ化されると misskey.js 内部の処理が壊れ、性能も落ちる。 → [frontend.md](../contributing/frontend.md#コネクションにはmarkrawせよ)
+- **[Major]** misskey.js のストリーミングコネクションをリアクティブ化しない。Options API の `data` に置く場合は `markRaw` で包む。リアクティブ化されると misskey.js 内部の処理が正しく動かなくなり、性能も落ちる。 → [frontend.md](../contributing/frontend.md#コネクションにはmarkrawせよ)
 
 ## ルーティング
 
@@ -37,7 +37,7 @@
 - **[Major]** ユーザーに見せる文言をテンプレートにも JS/TS にも直書きせず、`i18n.ts.<key>` / `i18n.tsx.<key>(...)` を通す。`aria-label` / `title` / `placeholder` の値も同じ。直書きすると翻訳されない。 → [frontend.md](../contributing/frontend.md#i18n)
 - **[Major]** `locales/ja-JP.yml` の値に `{name}` 形式のプレースホルダがあるキーは `i18n.tsx.<key>({ name })` で呼び、引数名をプレースホルダ名と一致させる。`i18n.ts.<key>` で参照すると型エラーにならないまま `{name}` が未展開で画面に出る。 → [frontend.md](../contributing/frontend.md#i18n)
 - **[Critical]** 既存キーのリネームは、新キー追加と参照の移行だけを 1 つの PR で行い、旧キーの削除は Crowdin で新キーの翻訳が揃ってから別 PR で行う。同じ PR で旧キーを消すと全言語の翻訳が失われる。
-- **[Critical]** `locales/ja-JP.yml` の文言が、未引用のせいで意図と違う値として解釈されていない (例: `[お知らせ]` は配列に、`前文 #後文` の `#後文` はコメントになり、文言が黙って変わる)。該当する値はダブルクォートで囲む。
+- **[Critical]** `locales/ja-JP.yml` の文言が未引用のせいで意図と違う値として解釈されていない (例: `[お知らせ]` は配列に、`前文 #後文` の `#後文` はコメントになり、文言が気づかないうちに変わる)。該当する値はダブルクォートで囲む。
 - **[Critical]** HTML を含む文言を `v-html` で描画する場合、パラメータにユーザー入力をそのまま渡していない (静的な文字列かエスケープ済みの値だけ)。渡すと XSS になる。 → [frontend.md](../contributing/frontend.md#i18n)
 - **[Minor]** `locales/ja-JP.yml` のキーを追加・変更したら、再生成した `packages/i18n/src/autogen/locale.ts` も同じ PR にコミットされている (CI は型検査の前に再生成するので失敗しないが、古いままだと次の PR に差分が混ざる)。 → [frontend.md](../contributing/frontend.md#i18n)
 - **[Major]** プレースホルダは `{paramName}` 形式 (英数字とアンダースコア) の単純置換だけを使う。複数形構文などそれ以外の書式は展開されない。
@@ -58,7 +58,7 @@
 - **[Major]** コンポーネント自身のルート要素に外側の `margin` を持たせない。外側の余白はそのコンポーネントを使う側が設定する。 → [frontend.md](../contributing/frontend.md#コンポーネントのスタイル定義でmarginを持たせない)
 - **[Major]** CSS Modules を通さない生の HTML クラス名に `follow` という語を含めない。広告ブロッカーに誤ってブロックされる。 → [frontend.md](../contributing/frontend.md#htmlのクラス名で-follow-という単語は使わない)
 - **[Minor]** ボタンやパネルの見た目を自前で書かず、`packages/frontend/src/style.scss` のグローバルクラス (`_button` / `_buttonPrimary` / `_panel` / `_selectable` / `_gaps_m` 等) を静的な `class="_button"` で付けて使う。
-- **[Minor]** `:global(...)` は外部ライブラリなど module 外のクラスに当てる必要がある場合だけ、`:deep(...)` で子コンポーネントの内部を狙うのは子を直接直せない場合だけ使う。
+- **[Minor]** `:global(...)` は外部ライブラリなど module 外のクラスに当てる必要がある場合だけ、`:deep(...)` で子コンポーネントの内部にスタイルを当てるのは子を直接直せない場合だけにする。
 
 **指摘しないこと:**
 - `transparent` / `currentColor` / `none` などの CSS キーワードの色指定
