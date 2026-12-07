@@ -26,7 +26,7 @@
 
 - **[Major]** 新しく定義したエラーの `id` が新規に発行した UUID で、意味の異なる既存エラーの `id` と衝突していない (クライアントはエラーを `id` で識別するので、衝突すると取り違える)。同じ意味のエラーは既存の `id` を共有してよい (例: `notes/create.ts` と `notes/drafts/create.ts` の `CANNOT_RENOTE_TO_A_PURE_RENOTE`)。
 - **[Major]** クライアントに返す業務エラーは `meta.errors` に登録したうえで `throw new ApiError(meta.errors.<key>)` で投げている。`throw new Error(...)` だと 500 になる。未登録の `ApiError` もステータスは `kind` / `httpStatusCode` どおり (既定 400) だが、OpenAPI に載らずクライアントが `code` / `id` を知る手段が無い。 → [backend.md](../contributing/backend.md#エラー)
-- **[Major]** `catch` で想定外の例外まで `ApiError` に変換していない。知らない例外は再 throw (`throw err;`) して 500 + ログに残す (包むと未知のバグがクライアントエラーとして隠れる)。 → [backend.md](../contributing/backend.md#エラー)
+- **[Major]** `catch` で想定外の例外まで `ApiError` に変換していない。知らない例外は再 throw (`throw err;`) し、500 で返してログに残す (包むと未知のバグがクライアントエラーとして隠れる)。 → [backend.md](../contributing/backend.md#エラー)
 - **[Major]** `message` は英語で書かれている (backend に i18n 機構は無く、フロントエンドは `id` / `code` をキーに翻訳する)。
 - **[Minor]** キーは camelCase (`noSuchNote`)、`code` は SCREAMING_SNAKE_CASE で、既存の接頭辞 `NO_SUCH_*` / `CANNOT_*` / `ALREADY_*` / `TOO_MANY_*` / `INVALID_*` / `*_REQUIRED` に揃っている。
 
@@ -49,7 +49,7 @@
 ### 実装
 
 - **[Major]** エンドポイントは `@Injectable()` 付きの `export default class` で `Endpoint<typeof meta, typeof paramDef>` を継承している。
-- **[Major]** `requireCredential` が `true` でないエンドポイントでは `me` が `null` になりうるので、`me.id` などの参照前に null チェックしている (`me!` で潰していない)。怠ると未ログインのリクエストで TypeError になる。 → [backend.md](../contributing/backend.md#認証権限)
+- **[Major]** `requireCredential` が `true` でないエンドポイントでは `me` が `null` になりうるので、`me.id` などの参照前に null チェックしている (`me!` で済ませていない)。怠ると未ログインのリクエストで TypeError になる。 → [backend.md](../contributing/backend.md#認証権限)
 - **[Major]** `requireFile: true` のエンドポイントは処理全体を `try { ... } finally { cleanup!(); }` で囲み、一時ファイルを解放している。基底クラス (`endpoint-base.ts`) が `cleanup` を呼ぶのはパラメータ検証 (AJV) 失敗時だけ。HTTP の multipart 経路では `ApiCallService` も応答後に `finally` で一時ファイルを消すが、この削除が効くのは `NODE_ENV=production` のときだけなので (`misc/create-temp.ts`)、endpoint 側で呼ばないと開発環境などで一時ファイルが残る。
 - **[Major]** 非同期処理の Promise を `await` / `return` しており、例外が呼び出し元へ伝わる (投げっぱなしで握りつぶしや unhandled rejection になっていない)。
 
@@ -101,4 +101,4 @@
 
 - テストの種類 (`packages/backend/test/e2e/` の `api('<category>/<name>', ...)` か、endpoint を直接実行する unit テストか)
 - e2e テストの無い既存エンドポイントを変更した PR で、変更していない既存の挙動のテストが無いこと
-- `describe` のラベルが `<category>/<name>` 形式でないこと (既存テストは `describe('Note', ...)` や `describe('管理者操作', ...)` のような人間可読ラベル)
+- `describe` のラベルが `<category>/<name>` 形式でないこと (既存テストは `describe('Note', ...)` や `describe('管理者操作', ...)` のような、人が読むためのラベル)
