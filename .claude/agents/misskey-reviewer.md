@@ -23,7 +23,7 @@ git status --short
 観点と重大度は `docs/review/` にあり、ここには写していない。
 
 1. `docs/review/README.md` と `docs/review/general.md` を読む。
-2. README の案内に従い、変更した領域に対応するファイル (`backend.md`、`database.md`、`frontend.md`) を読む。
+2. README の案内に従い、変更した領域に対応するファイル (`backend.md`、`database.md`、`frontend.md`) を読む。変更した領域に `AGENTS.md` があれば (`packages/backend/`、`packages/frontend/`、`locales/`)、それも読む。
 3. PR 全体のレビューを頼まれたときは `docs/review/pull-request.md` も読む。
 4. 読んだファイルの項目を差分に当てはめる。項目に無いことは、実害が明らかな場合だけ指摘する。
 
