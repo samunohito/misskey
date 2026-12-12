@@ -14,6 +14,8 @@ import type { MiAccessToken } from '@/models/AccessToken.js';
 import type Logger from '@/logger.js';
 import type { MiMeta, UserIpsRepository } from '@/models/_.js';
 import { createTemp } from '@/misc/create-temp.js';
+import { UserIpHistory } from '@/misc/user-ip-history.js';
+import type { UserIpHistoryLimits } from '@/misc/user-ip-history.js';
 import { bindThis } from '@/decorators.js';
 import { RoleService } from '@/core/RoleService.js';
 import { TelemetryService } from '@/core/telemetry/TelemetryService.js';
@@ -28,10 +30,15 @@ import type { MultipartFile } from '@fastify/multipart';
 import type { OnApplicationShutdown } from '@nestjs/common';
 import type { IEndpointMeta, IEndpoint } from './endpoints.js';
 
-/** IPの記録済みかどうかを覚えておくユーザー数の上限 */
-const MAX_USER_IP_HISTORIES = 20_000;
-/** 1ユーザーあたりに覚えておくIP数の上限 */
-const MAX_IPS_PER_USER = 32;
+/**
+ * IPの記録済みかどうかを覚えておく量の上限。取りこぼしなく覚えられるのは1世代分 (上限の半分の10万ユーザー) まで。
+ * メモリは1プロセスあたりの概算で、20万ユーザーが IP 1つずつなら約53MB、20万ユーザーで IPv6 が計64万件の最悪時で約76MB
+ */
+const USER_IP_HISTORY_LIMITS = {
+	maxUsers: 200_000,
+	maxIps: 640_000,
+	maxIpsPerUser: 32,
+} satisfies UserIpHistoryLimits;
 
 const accessDenied = {
 	message: 'Access denied.',
@@ -92,7 +99,7 @@ async function writeMultipartFileToTemp(file: Readable, path: string): Promise<E
 @Injectable()
 export class ApiCallService implements OnApplicationShutdown {
 	private logger: Logger;
-	private userIpHistories: Map<MiUser['id'], Set<string>>;
+	private userIpHistories: UserIpHistory;
 	private userIpHistoriesClearIntervalId: NodeJS.Timeout;
 
 	constructor(
@@ -112,7 +119,7 @@ export class ApiCallService implements OnApplicationShutdown {
 		private telemetryService: TelemetryService,
 	) {
 		this.logger = this.apiLoggerService.logger;
-		this.userIpHistories = new Map<MiUser['id'], Set<string>>();
+		this.userIpHistories = new UserIpHistory(USER_IP_HISTORY_LIMITS);
 
 		this.userIpHistoriesClearIntervalId = setInterval(() => {
 			this.userIpHistories.clear();
@@ -373,23 +380,10 @@ export class ApiCallService implements OnApplicationShutdown {
 	private logIp(request: FastifyRequest, user: MiLocalUser) {
 		if (!this.meta.enableIpLogging) return;
 		const ip = request.ip;
-		let ips = this.userIpHistories.get(user.id);
-		if (ips?.has(ip)) return;
 
-		// 1時間ごとに全てクリアするが、その間もアクティブなユーザー数やIP数に比例して増え続けないよう上限を設ける。
-		// (userId, ip) のユニーク制約とorIgnoreにより記録内容は重複しない
-		if (ips == null) {
-			if (this.userIpHistories.size >= MAX_USER_IP_HISTORIES) {
-				const oldest = this.userIpHistories.keys().next();
-				if (!oldest.done) this.userIpHistories.delete(oldest.value);
-			}
-			ips = new Set();
-			this.userIpHistories.set(user.id, ips);
-		} else if (ips.size >= MAX_IPS_PER_USER) {
-			const oldest = ips.values().next();
-			if (!oldest.done) ips.delete(oldest.value);
-		}
-		ips.add(ip);
+		// 履歴は1時間ごとに全てクリアし、その間も上限を超えないよう古いものから忘れる。
+		// 忘れた (userId, ip) は再度INSERTするが、ユニーク制約とorIgnoreにより記録内容は重複しない
+		if (!this.userIpHistories.remember(user.id, ip)) return;
 
 		try {
 			this.userIpsRepository.createQueryBuilder().insert().values({

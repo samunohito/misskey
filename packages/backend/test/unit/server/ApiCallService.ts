@@ -9,6 +9,7 @@ import Fastify from 'fastify';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import multipart from '@fastify/multipart';
 import { ApiCallService } from '@/server/api/ApiCallService.js';
+import { UserIpHistory } from '@/misc/user-ip-history.js';
 import Logger from '@/logger.js';
 import { envOption } from '@/env.js';
 import { logManager } from '@/logging/logging-runtime.js';
@@ -105,7 +106,6 @@ describe('ApiCallService structured error logging', () => {
 describe('ApiCallService IP logging', () => {
 	const values = vi.fn();
 	let service: ApiCallService;
-	let histories: Map<string, Set<string>>;
 
 	function logIp(userId: string, ip: string) {
 		service['logIp']({ ip } as FastifyRequest, { id: userId } as MiLocalUser);
@@ -117,7 +117,6 @@ describe('ApiCallService IP logging', () => {
 
 	beforeEach(() => {
 		values.mockReset();
-		histories = new Map();
 		const queryBuilder = {
 			insert: () => queryBuilder,
 			values: (value: unknown) => {
@@ -129,7 +128,7 @@ describe('ApiCallService IP logging', () => {
 		};
 		service = Object.assign(Object.create(ApiCallService.prototype) as ApiCallService, {
 			meta: { enableIpLogging: true },
-			userIpHistories: histories,
+			userIpHistories: new UserIpHistory({ maxUsers: 2, maxIps: 4, maxIpsPerUser: 2 }),
 			userIpsRepository: { createQueryBuilder: () => queryBuilder },
 		});
 	});
@@ -138,36 +137,32 @@ describe('ApiCallService IP logging', () => {
 		logIp('alice', '192.0.2.1');
 		logIp('alice', '192.0.2.1');
 		logIp('alice', '192.0.2.2');
+		logIp('alice', '192.0.2.1');
 
 		expect(insertedIps()).toEqual(['alice/192.0.2.1', 'alice/192.0.2.2']);
 	});
 
+	test('records the IP again after the history forgets it', () => {
+		logIp('alice', '192.0.2.1');
+		logIp('bob', '192.0.2.1');
+		logIp('carol', '192.0.2.1');
+		logIp('alice', '192.0.2.1');
+
+		// 忘れたIPは再度INSERTされる (ユニーク制約とorIgnoreにより記録内容は変わらない)
+		expect(insertedIps()).toEqual(['alice/192.0.2.1', 'bob/192.0.2.1', 'carol/192.0.2.1', 'alice/192.0.2.1']);
+	});
+
 	test('does nothing when IP logging is disabled', () => {
 		Object.assign(service, { meta: { enableIpLogging: false } });
-
 		logIp('alice', '192.0.2.1');
 
 		expect(values).not.toHaveBeenCalled();
-		expect(histories.size).toBe(0);
-	});
 
-	test('remembers at most 32 IPs per user, forgetting the oldest first', () => {
-		for (let i = 0; i < 33; i++) logIp('alice', `192.0.2.${i}`);
+		// 無効な間のアクセスは履歴にも残らない
+		Object.assign(service, { meta: { enableIpLogging: true } });
+		logIp('alice', '192.0.2.1');
 
-		expect(histories.get('alice')!.size).toBe(32);
-		expect(histories.get('alice')!.has('192.0.2.0')).toBe(false);
-
-		// 忘れたIPは再度INSERTされる (ユニーク制約とorIgnoreにより記録内容は変わらない)
-		logIp('alice', '192.0.2.0');
-		expect(insertedIps().filter(x => x === 'alice/192.0.2.0')).toHaveLength(2);
-	});
-
-	test('remembers at most 20000 users, forgetting the oldest first', () => {
-		for (let i = 0; i < 20_001; i++) logIp(`user-${i}`, '192.0.2.1');
-
-		expect(histories.size).toBe(20_000);
-		expect(histories.has('user-0')).toBe(false);
-		expect(histories.has('user-20000')).toBe(true);
+		expect(insertedIps()).toEqual(['alice/192.0.2.1']);
 	});
 });
 
