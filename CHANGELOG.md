@@ -48,7 +48,6 @@
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1520)
 - Fix: DBレプリケーションを利用している環境で一部の操作が失敗することがある問題を修正  
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1565)
-- Fix: 利用者の多いサーバーで、IPアドレスの記録処理がデータベースへの不要な書き込みを繰り返すことがある問題を修正
 
 ## 2026.11.1
 
