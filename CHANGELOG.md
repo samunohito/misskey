@@ -36,6 +36,7 @@
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1692)
 - Fix: 投稿フォームのリセットボタンでハッシュタグの入力内容がリセットされない問題を修正  
   (Cherry-picked from https://github.com/MisskeyIO/misskey/pull/1683)
+- Fix: 画像のフレームで角丸を使用した際、一部のブラウザで圧縮後の画像の角が黒く塗りつぶされる問題を修正
 
 ### Server
 - Enhance: パフォーマンス向上
