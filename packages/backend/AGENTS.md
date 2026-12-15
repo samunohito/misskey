@@ -11,3 +11,4 @@
 - `CREATE INDEX CONCURRENTLY` を使う migration は `migration/1745378064470-composite-note-index.js` と同じ形にする (`transaction = isConcurrentIndexMigrationEnabled ? false : undefined` と、up / down の env 分岐)。無条件の `false` にすると、既定のモードでは TypeORM がエラーを投げ、未適用の migration が 1 つも実行されない。
 - 既存の行があるテーブルを変える migration (NOT NULL の追加、enum の変更、大きいテーブルへの index、戻せないデータ変換) は、空の DB で `check-migrations` が通っても本番で失敗しうる。書く前に `.agents/references/backend-migration.md` の「既存の行があるテーブルを変えるとき」を読む。
 - 生 SQL やクエリビルダを書くとき、Nest の DI 構成を変えるとき、API の認証・権限 (`requireCredential`、`kind`、`secure`、role policy) を決めるときは、`docs/contributing/backend.md` の該当節を読む。
+- レビュー観点は `docs/review/backend.md` と `docs/review/database.md`。
