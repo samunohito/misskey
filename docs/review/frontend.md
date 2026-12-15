@@ -56,7 +56,6 @@
 - **[Major]** テーマに追従すべき色 (文字・背景・枠線・アクセントなど) は `var(--MI_THEME-*)` (例: `var(--MI_THEME-fg)` / `var(--MI_THEME-panel)`) を使い、`#fff` / `rgb(...)` をハードコードしない。透明度を付けるなら `color(from var(--MI_THEME-fg) srgb r g b / 0.5)` (`color-mix(in srgb, var(--MI_THEME-fg), transparent 50%)` も可)、別のテーマ色と混ぜるなら `color-mix(in srgb, var(--MI_THEME-panel), var(--MI_THEME-fg) 70%)` のように、元の変数から色を作る。ハードコードするとテーマ (ダークモード等) に追従しない。 → [frontend.md](../contributing/frontend.md#css-recipe)
 - **[Minor]** 角丸や余白は、対応する UI 共通変数 (`var(--MI-radius)` / `var(--MI-margin)` 等) があればそれを使う。
 - **[Major]** コンポーネント自身のルート要素に外側の `margin` を持たせない。外側の余白はそのコンポーネントを使う側が設定する。 → [frontend.md](../contributing/frontend.md#コンポーネントのスタイル定義でmarginを持たせない)
-- **[Major]** CSS Modules を通さない生の HTML クラス名に `follow` という語を含めない。広告ブロッカーに誤ってブロックされる。 → [frontend.md](../contributing/frontend.md#htmlのクラス名で-follow-という単語は使わない)
 - **[Minor]** ボタンやパネルの見た目を自前で書かず、`packages/frontend/src/style.scss` のグローバルクラス (`_button` / `_buttonPrimary` / `_panel` / `_selectable` / `_gaps_m` 等) を静的な `class="_button"` で付けて使う。
 - **[Minor]** `:global(...)` は外部ライブラリなど module 外のクラスに当てる必要がある場合だけ、`:deep(...)` で子コンポーネントの内部にスタイルを当てるのは子を直接直せない場合だけにする。
 
@@ -64,7 +63,6 @@
 - `transparent` / `currentColor` / `none` などの CSS キーワードの色指定
 - 影 (`box-shadow`)・半透明のオーバーレイ・チャートの色定数など、テーマに依存させない固定色
 - `font-size: 14px` など、対応する CSS 変数が無い数値の直書き
-- CSS Modules のクラス名 (`$style.follow` 等) に `follow` が含まれること (本番ビルドではハッシュ名に置き換わる)
 - 変更していない既存ファイルの `<style scoped>`
 
 ## `os.*` API
