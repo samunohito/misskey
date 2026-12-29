@@ -9,13 +9,15 @@ import * as assert from 'assert';
 import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
-import { describe, beforeAll, beforeEach, test, vi } from 'vitest';
+import { FetchError } from 'node-fetch';
+import { describe, beforeAll, beforeEach, expect, test, vi } from 'vitest';
 import { Test } from '@nestjs/testing';
 
 import { MockResolver } from '../misc/mock-resolver.js';
 import type { IActor, IApDocument, ICollection, IObject, IPost } from '@/core/activitypub/type.js';
 import type { MiRemoteUser } from '@/models/User.js';
 import type { MiDriveFile } from '@/models/DriveFile.js';
+import type { EmojisRepository } from '@/models/_.js';
 import { ApImageService } from '@/core/activitypub/models/ApImageService.js';
 import { ApNoteService } from '@/core/activitypub/models/ApNoteService.js';
 import { ApPersonService } from '@/core/activitypub/models/ApPersonService.js';
@@ -30,6 +32,9 @@ import { MiMeta, MiNote, UserProfilesRepository } from '@/models/_.js';
 import { DI } from '@/di-symbols.js';
 import { secureRndstr } from '@/misc/secure-rndstr.js';
 import { DownloadService } from '@/core/DownloadService.js';
+import { JsonConsoleBackend } from '@/logging/JsonConsoleBackend.js';
+import { LogManager } from '@/logging/LogManager.js';
+import { logManager } from '@/logging/logging-runtime.js';
 import { genAidx } from '@/misc/id/aidx.js';
 
 const _filename = fileURLToPath(import.meta.url);
@@ -93,6 +98,7 @@ async function createRandomRemoteUser(
 }
 
 describe('ActivityPub', () => {
+	let emojisRepository: EmojisRepository;
 	let userProfilesRepository: UserProfilesRepository;
 	let imageService: ApImageService;
 	let noteService: ApNoteService;
@@ -146,6 +152,7 @@ describe('ActivityPub', () => {
 		app.enableShutdownHooks();
 
 		userProfilesRepository = app.get(DI.userProfilesRepository);
+		emojisRepository = app.get(DI.emojisRepository);
 
 		noteService = app.get<ApNoteService>(ApNoteService);
 		personService = app.get<ApPersonService>(ApPersonService);
@@ -157,9 +164,12 @@ describe('ActivityPub', () => {
 		// Prevent ApPersonService from fetching instance, as it causes Jest import-after-test error
 		const federatedInstanceService = app.get<FederatedInstanceService>(FederatedInstanceService);
 		vi.spyOn(federatedInstanceService, 'fetch').mockImplementation(() => new Promise(() => { }));
+
+		return () => app.close();
 	});
 
 	beforeEach(() => {
+		updateMeta(metaInitial);
 		resolver.clear();
 	});
 
@@ -270,6 +280,38 @@ describe('ActivityPub', () => {
 		});
 	});
 
+	describe('Person emojis', () => {
+		test.each([
+			{ type: 'EmojiUpdateError', message: 'Emoji not found after update' },
+			{ type: 'Error', message: '' },
+		])('logs only a known reason for $type during Person emoji extraction', async ({ type, message }) => {
+			const actor = createRandomActor();
+			const name = secureRndstr(12);
+			actor.tag = [{ type: 'Emoji', name, icon: { url: `${host}/private-emoji.png` } }];
+			resolver.register(actor.id, actor);
+			vi.spyOn(emojisRepository, 'findBy').mockResolvedValueOnce([emojisRepository.create({ name, updatedAt: null })]);
+			const lookup = vi.spyOn(emojisRepository, 'findOneBy');
+			if (type === 'EmojiUpdateError') {
+				lookup.mockResolvedValueOnce(null);
+			} else {
+				lookup.mockRejectedValueOnce(new Error('private-lookup-error'));
+			}
+			const lines: string[] = [];
+			const manager = new LogManager(new JsonConsoleBackend({ output: line => lines.push(line) }), { isQuiet: () => false });
+			manager.configure({ level: 'error' });
+			vi.spyOn(logManager, 'write').mockImplementation(input => manager.write(input));
+
+			const user = await personService.createPerson(actor.id, resolver);
+			expect(user.emojis).toEqual([]);
+			const event = lines.map(line => JSON.parse(line)).find(entry => entry.eventName === 'activitypub.person.emojis.fetch.failed');
+			expect(event).toMatchObject({
+				attributes: { 'server.address': 'host1.test' },
+				error: { type, message },
+			});
+			expect(JSON.stringify(event)).not.toMatch(/private-emoji|private-lookup-error/);
+		});
+	});
+
 	describe('Collection visibility', () => {
 		test('Public following/followers', async () => {
 			const actor = createRandomActor();
@@ -315,6 +357,35 @@ describe('ActivityPub', () => {
 			assert.deepStrictEqual(userProfile.followingVisibility, 'private');
 			assert.deepStrictEqual(userProfile.followersVisibility, 'private');
 		});
+
+		test('logs the remote actor and safe failure reason when it cannot fetch collection visibility', async () => {
+			const actor = createRandomActor({ actorHost: 'https://host1.test:8443' });
+			const followers = `${actor.id}/followers?key=private-collection-input`;
+			actor.followers = followers;
+			resolver.register(actor.id, actor);
+			const resolve = resolver.resolve.bind(resolver);
+			const resolveRemote = vi.spyOn(resolver, 'resolve').mockImplementation(value => value === followers
+				? Promise.reject(new FetchError(`request to ${followers} failed`, 'system', { code: 'ENOTFOUND' }))
+				: resolve(value));
+			const lines: string[] = [];
+			const manager = new LogManager(new JsonConsoleBackend({ output: line => lines.push(line) }), { isQuiet: () => false });
+			manager.configure({ level: 'error' });
+			const writeLog = vi.spyOn(logManager, 'write').mockImplementation(input => manager.write(input));
+
+			try {
+				const user = await personService.createPerson(actor.id, resolver);
+				await personService.updatePerson(actor.id, resolver, actor);
+				const events = lines.map(line => JSON.parse(line)).filter(entry => entry.eventName === 'activitypub.person.collection_visibility.fetch.failed');
+				expect(events).toMatchObject([
+					{ attributes: { 'collection.kind': 'followers', 'server.address': 'host1.test' }, error: { message: 'Request failed (ENOTFOUND)' } },
+					{ attributes: { 'collection.kind': 'followers', 'user.id': user.id }, error: { message: 'Request failed (ENOTFOUND)' } },
+				]);
+				expect(JSON.stringify(events)).not.toMatch(/private-collection-input|\/followers\?/);
+			} finally {
+				writeLog.mockRestore();
+				resolveRemote.mockRestore();
+			}
+		});
 	});
 
 	describe('Renderer', () => {
@@ -350,7 +421,7 @@ describe('ActivityPub', () => {
 			}
 		});
 
-		test('Fetch featured notes from IActor pointing to another remote server', async () => {
+		test('Ignore featured notes from IActor pointing to another remote server', async () => {
 			const actor1 = createRandomActor();
 			actor1.featured = `${actor1.id}/collections/featured`;
 			const actor2 = createRandomActor({ actorHost: 'https://host2.test' });
@@ -369,18 +440,56 @@ describe('ActivityPub', () => {
 
 			await personService.createPerson(actor1.id, resolver);
 
-			// actor2Note is from a different server and needs to be fetched again
+			// actor2Note is from a different server and must not be fetched
 			assert.deepStrictEqual(
 				resolver.remoteGetTrials(),
-				[actor1.id, actor1.featured, actor2Note.id, actor2.id],
+				[actor1.id, actor1.featured],
 			);
 
 			const note = await noteService.fetchNote(actor2Note.id);
-			assert.ok(note);
+			assert.strictEqual(note, null);
+		});
 
-			// Reflects the original content instead of the fraud
-			assert.strictEqual(note.text, 'test test foo');
-			assert.strictEqual(note.uri, actor2Note.id);
+		test('Ignore featured collection on another remote server', async () => {
+			const actor = createRandomActor();
+			actor.featured = 'https://host2.test/collections/featured';
+
+			const featured = createRandomFeaturedCollection(actor, 5);
+
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, featured);
+
+			await personService.createPerson(actor.id, resolver);
+
+			assert.deepStrictEqual(resolver.remoteGetTrials(), [actor.id]);
+		});
+
+		test('Limit the number of featured items to resolve', async () => {
+			const actor = createRandomActor();
+			actor.featured = `${actor.id}/collections/featured`;
+
+			const notes = createRandomNotes(actor, 300);
+			const featured: ICollection = {
+				'@context': 'https://www.w3.org/ns/activitystreams',
+				type: 'Collection',
+				id: actor.featured,
+				totalItems: notes.length,
+				items: notes.map(note => note.id),
+			};
+
+			resolver.register(actor.id, actor);
+			resolver.register(actor.featured, featured);
+			for (const note of notes) {
+				resolver.register(note.id, note);
+			}
+
+			await personService.createPerson(actor.id, resolver);
+
+			// Only the first 5 notes are fetched
+			assert.deepStrictEqual(
+				resolver.remoteGetTrials(),
+				[actor.id, actor.featured, ...notes.slice(0, 5).map(note => note.id)],
+			);
 		});
 
 		test('Fetch a note that is a featured note of the attributed actor', async () => {
@@ -396,6 +505,32 @@ describe('ActivityPub', () => {
 
 			const note = await noteService.createNote(firstNote.id as string, undefined, resolver);
 			assert.strictEqual(note?.uri, firstNote.id);
+		});
+	});
+
+	describe('Quote', () => {
+		test('Resolve the quoted note with the same resolver', async () => {
+			const actor = createRandomActor();
+			const quoted = createRandomNote(actor);
+			const note: NonTransientIPost = {
+				...createRandomNote(actor),
+				_misskey_quote: quoted.id,
+			};
+
+			resolver.register(actor.id, actor);
+			resolver.register(quoted.id, quoted);
+			resolver.register(note.id, note);
+
+			const created = await noteService.createNote(note.id, undefined, resolver, true);
+			assert.ok(created);
+			assert.ok(created.renoteId);
+
+			// The quoted note is fetched through the given resolver,
+			// so that the recursion limit applies to the whole quote chain
+			assert.ok(resolver.remoteGetTrials().includes(quoted.id));
+
+			const quotedNote = await noteService.fetchNote(quoted.id);
+			assert.strictEqual(created.renoteId, quotedNote?.id);
 		});
 	});
 

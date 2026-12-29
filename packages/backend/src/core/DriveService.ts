@@ -4,13 +4,15 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import * as fs from 'node:fs';
 import { Inject, Injectable } from '@nestjs/common';
 import sharp from 'sharp';
 import type { Sharp } from 'sharp';
 import { sharpBmp } from '@misskey-dev/sharp-read-bmp';
 import { In, IsNull } from 'typeorm';
-import { DeleteObjectCommandInput, PutObjectCommandInput, NoSuchKey } from '@aws-sdk/client-s3';
+import type { PutObjectCommandInput } from '@aws-sdk/client-s3';
+import { RequestError, TimeoutError } from 'got';
+import { knownNetworkErrorCode, summarizeServiceError } from '@/logging/log-error-reasons.js';
+import { projectLogError } from '@/logging/project-log-error.js';
 import { DI } from '@/di-symbols.js';
 import type { DriveFilesRepository, UsersRepository, DriveFoldersRepository, UserProfilesRepository, MiMeta } from '@/models/_.js';
 import type { Config } from '@/config.js';
@@ -21,8 +23,9 @@ import { IdService } from '@/core/IdService.js';
 import { isDuplicateKeyValueError } from '@/misc/is-duplicate-key-value-error.js';
 import { FILE_TYPE_BROWSERSAFE } from '@/const.js';
 import { IdentifiableError } from '@/misc/identifiable-error.js';
+import { getHttpHostname } from '@/misc/prelude/url.js';
 import { contentDisposition } from '@/misc/content-disposition.js';
-import { GlobalEventService } from '@/core/GlobalEventService.js';
+import { GlobalEventPublishService } from '@/core/GlobalEventPublishService.js';
 import { VideoProcessingService } from '@/core/VideoProcessingService.js';
 import { ImageProcessingService } from '@/core/ImageProcessingService.js';
 import type { IImage } from '@/core/ImageProcessingService.js';
@@ -32,8 +35,9 @@ import { createTemp } from '@/misc/create-temp.js';
 import DriveChart from '@/core/chart/charts/drive.js';
 import PerUserDriveChart from '@/core/chart/charts/per-user-drive.js';
 import InstanceChart from '@/core/chart/charts/instance.js';
-import { DownloadService } from '@/core/DownloadService.js';
-import { S3Service } from '@/core/S3Service.js';
+import { DownloadService, isDownloadSizeLimitError } from '@/core/DownloadService.js';
+import { isBlockedHttpSocket } from '@/core/HttpRequestService.js';
+import { S3Service, type S3UploadSource } from '@/core/S3Service.js';
 import { InternalStorageService } from '@/core/InternalStorageService.js';
 import { DriveFileEntityService } from '@/core/entities/DriveFileEntityService.js';
 import { UserEntityService } from '@/core/entities/UserEntityService.js';
@@ -44,6 +48,8 @@ import { correctFilename } from '@/misc/correct-filename.js';
 import { isMimeImage } from '@/misc/is-mime-image.js';
 import { ModerationLogService } from '@/core/ModerationLogService.js';
 import { UtilityService } from '@/core/UtilityService.js';
+
+const maxFileSizeExceededId = 'f9e4e5f3-4df4-40b5-b400-f236945f7073';
 
 type AddFileArgs = {
 	/** User who wish to add file */
@@ -123,7 +129,7 @@ export class DriveService {
 		private s3Service: S3Service,
 		private imageProcessingService: ImageProcessingService,
 		private videoProcessingService: VideoProcessingService,
-		private globalEventService: GlobalEventService,
+		private globalEventPublishService: GlobalEventPublishService,
 		private queueService: QueueService,
 		private roleService: RoleService,
 		private moderationLogService: ModerationLogService,
@@ -188,7 +194,7 @@ export class DriveService {
 			//#region Uploads
 			this.registerLogger.info(`uploading original: ${key}`);
 			const uploads = [
-				this.upload(key, fs.createReadStream(path), type, null, name),
+				this.upload(key, { path, size }, type, null, name),
 			];
 
 			if (alts.webpublic) {
@@ -207,7 +213,20 @@ export class DriveService {
 				uploads.push(this.upload(thumbnailKey, alts.thumbnail.data, alts.thumbnail.type, alts.thumbnail.ext, `${name}.thumbnail`));
 			}
 
-			await Promise.all(uploads);
+			// 原本の一時ファイルを使い終えるまで待ち、途中で失敗した場合は送信済みのファイルを片付ける。
+			const results = await Promise.allSettled(uploads);
+			const failure = results.find(result => result.status === 'rejected');
+			if (failure) {
+				await Promise.all(results.map(async result => {
+					if (result.status !== 'fulfilled') return;
+					try {
+						await this.deleteObjectStorageFile(result.value);
+					} catch (err) {
+						this.deleteLogger.warn({ message: `Failed to clean up ${result.value}`, error: err });
+					}
+				}));
+				throw failure.reason;
+			}
 			//#endregion
 
 			file.url = url;
@@ -373,17 +392,16 @@ export class DriveService {
 	 * Upload to ObjectStorage
 	 */
 	@bindThis
-	private async upload(key: string, stream: fs.ReadStream | Buffer, type: string, ext?: string | null, filename?: string) {
+	private async upload(key: string, source: S3UploadSource, type: string, ext?: string | null, filename?: string) {
 		if (type === 'image/apng') type = 'image/png';
 		if (!FILE_TYPE_BROWSERSAFE.includes(type)) type = 'application/octet-stream';
 
-		const params = {
-			Bucket: this.meta.objectStorageBucket,
+		const params: Omit<PutObjectCommandInput, 'Body'> = {
+			Bucket: this.meta.objectStorageBucket ?? undefined,
 			Key: key,
-			Body: stream,
 			ContentType: type,
 			CacheControl: 'max-age=31536000, immutable',
-		} as PutObjectCommandInput;
+		};
 
 		if (filename) params.ContentDisposition = contentDisposition(
 			'inline',
@@ -393,20 +411,9 @@ export class DriveService {
 		);
 		if (this.meta.objectStorageSetPublicRead) params.ACL = 'public-read';
 
-		await this.s3Service.upload(this.meta, params)
-			.then(
-				result => {
-					if ('Bucket' in result) { // CompleteMultipartUploadCommandOutput
-						this.registerLogger.debug(`Uploaded: ${result.Bucket}/${result.Key} => ${result.Location}`);
-					} else { // AbortMultipartUploadCommandOutput
-						this.registerLogger.error(`Upload Result Aborted: key = ${key}, filename = ${filename}`);
-					}
-				})
-			.catch(
-				err => {
-					this.registerLogger.error(`Upload Failed: key = ${key}, filename = ${filename}`, err);
-				},
-			);
+		await this.s3Service.upload(this.meta, params, source);
+		this.registerLogger.debug(`Uploaded: ${params.Bucket}/${key}`);
+		return key;
 	}
 
 	// Expire oldest file (without avatar or banner) of remote user
@@ -549,7 +556,7 @@ export class DriveService {
 
 				if (maxFileSize < info.size) {
 					if (isLocalUser) {
-						throw new IdentifiableError('f9e4e5f3-4df4-40b5-b400-f236945f7073', 'Max file size exceeded.');
+						throw new IdentifiableError(maxFileSizeExceededId, 'Max file size exceeded.');
 					}
 				}
 
@@ -656,8 +663,8 @@ export class DriveService {
 		if (user) {
 			this.driveFileEntityService.pack(file, { self: true }).then(packedFile => {
 				// Publish driveFileCreated event
-				this.globalEventService.publishMainStream(user.id, 'driveFileCreated', packedFile);
-				this.globalEventService.publishDriveStream(user.id, 'fileCreated', packedFile);
+				this.globalEventPublishService.publishMainStream(user.id, 'driveFileCreated', packedFile);
+				this.globalEventPublishService.publishDriveStream(user.id, 'fileCreated', packedFile);
 			});
 		}
 
@@ -703,7 +710,7 @@ export class DriveService {
 
 		// Publish fileUpdated event
 		if (file.userId) {
-			this.globalEventService.publishDriveStream(file.userId, 'fileUpdated', fileObj);
+			this.globalEventPublishService.publishDriveStream(file.userId, 'fileUpdated', fileObj);
 		}
 
 		if (await this.roleService.isModerator(updater) && (file.userId !== updater.id)) {
@@ -833,7 +840,7 @@ export class DriveService {
 		}
 
 		if (file.userId) {
-			this.globalEventService.publishDriveStream(file.userId, 'fileDeleted', file.id);
+			this.globalEventPublishService.publishDriveStream(file.userId, 'fileDeleted', file.id);
 		}
 
 		if (deleter && await this.roleService.isModerator(deleter) && (file.userId !== deleter.id)) {
@@ -850,12 +857,7 @@ export class DriveService {
 	@bindThis
 	public async deleteObjectStorageFile(key: string) {
 		try {
-			const param = {
-				Bucket: this.meta.objectStorageBucket,
-				Key: key,
-			} as DeleteObjectCommandInput;
-
-			await this.s3Service.delete(this.meta, param);
+			await this.s3Service.delete(this.meta, key);
 		} catch (err: any) {
 			if (err.name === 'NoSuchKey') {
 				this.deleteLogger.warn(`The object storage had no such key to delete: ${key}. Skipping this.`, err as Error);
@@ -883,10 +885,12 @@ export class DriveService {
 	}: UploadFromUrlArgs): Promise<MiDriveFile> {
 		// Create temp file
 		const [path, cleanup] = await createTemp();
+		let stage: 'download' | 'store' = 'download';
 
 		try {
 			// write content at URL to temp file
 			const { filename: name } = await this.downloadService.downloadUrl(url, path);
+			stage = 'store';
 
 			// If the comment is same as the name, skip comment
 			// (image.name is passed in when receiving attachment)
@@ -898,9 +902,27 @@ export class DriveService {
 			this.downloaderLogger.succ(`Got: ${driveFile.id}`);
 			return driveFile!;
 		} catch (err) {
-			this.downloaderLogger.error(`Failed to create drive file: ${err}`, {
-				url: url,
-				e: err,
+			const hostname = getHttpHostname(url);
+			this.downloaderLogger.error({
+				eventName: 'drive.upload_from_url.failed',
+				message: 'Failed to create drive file',
+				error: projectLogError(err, cause => {
+					if ((cause instanceof Error && isDownloadSizeLimitError(cause)) ||
+						(cause instanceof IdentifiableError && cause.id === maxFileSizeExceededId)) {
+						return { message: 'Max file size exceeded' };
+					}
+					if (cause instanceof TimeoutError) return { message: 'Download request timed out' };
+					if (cause instanceof RequestError) {
+						// got がソケット遮断のエラーコードを置き換える場合がある。
+						const code = isBlockedHttpSocket(cause.request?.socket) ? 'MISSKEY_BLOCKED_ADDRESS' : knownNetworkErrorCode(cause.code);
+						return { message: code ? `Download request failed (${code})` : 'Download request failed' };
+					}
+					return summarizeServiceError(cause);
+				}),
+				attributes: {
+					'drive.upload.stage': stage,
+					...(hostname ? { 'server.address': hostname } : {}),
+				},
 			});
 			throw err;
 		} finally {
